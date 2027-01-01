@@ -33,14 +33,22 @@ export const HOST_SUGGESTED_CATEGORIES = [
 // raw findings (e.g. duplicate hits from two semgrep rules on the same line)
 // into one Finding. Indexes are 0-based positions into the raws[] array we
 // send in the user message.
+//
+// Length limits are enforced by trimming in triage.ts, not by this schema.
+// The structured-output response is parsed against this schema, and a single
+// over-long field used to reject the whole response and fail the scan.
+export const TITLE_MAX = 100;
+export const RATIONALE_MAX = 600;
+export const CATEGORY_MAX = 40;
+
 export const TriageOutputSchema = z.object({
   findings: z.array(
     z.object({
       raw_indexes: z.array(z.number().int().nonnegative()).min(1),
       severity: z.enum(SEVERITY_VOCAB),
-      category: z.string().min(1).max(40),
-      title: z.string().min(1).max(100),
-      rationale: z.string().min(1).max(600),
+      category: z.string().min(1),
+      title: z.string().min(1),
+      rationale: z.string().min(1),
     }),
   ),
 });

@@ -12,7 +12,7 @@
 
 import { createHash } from "node:crypto";
 import type Anthropic from "@anthropic-ai/sdk";
-import type { CveGroup } from "./prompt.js";
+import { CATEGORY_MAX, RATIONALE_MAX, TITLE_MAX, type CveGroup } from "./prompt.js";
 import type { RawFinding } from "./tools/types.js";
 import type { Finding, Severity } from "./types.js";
 import { triageHostWithClaude, triageWithClaude, type TriageUsage } from "./claude.js";
@@ -190,9 +190,7 @@ function materializeHostClaudeFindings(
       continue;
     }
     for (const i of valid) seen.add(i);
-    const title = t.title.replace(/\s+/g, " ").trim();
-    const rationale = t.rationale.trim();
-    const category = t.category;
+    const { title, rationale, category } = clampClaudeText(t, log, "claude (host)");
     const severity = t.severity;
     for (const groupIdx of valid) {
       const group = cveGroups[groupIdx]!;
@@ -331,6 +329,33 @@ function truncate(s: string, max: number): string {
   return s.slice(0, max - 1).trimEnd() + "…";
 }
 
+// Normalizes and length-limits Claude's free-text fields. The parse schema
+// no longer enforces maxima (one wordy finding used to fail the whole scan),
+// so over-long values are trimmed here and logged instead.
+function clampClaudeText(
+  t: { title: string; rationale: string; category: string },
+  log: (level: "debug" | "info" | "warn" | "error", msg: string) => void,
+  who: string,
+): { title: string; rationale: string; category: string } {
+  const rawTitle = t.title.replace(/\s+/g, " ").trim();
+  const rawRationale = t.rationale.trim();
+  const rawCategory = t.category.trim();
+  const title = truncate(rawTitle, TITLE_MAX);
+  const rationale = truncate(rawRationale, RATIONALE_MAX);
+  // Categories are slugs; cut without an ellipsis so the slug stays clean.
+  const category = rawCategory.slice(0, CATEGORY_MAX).replace(/-+$/, "") || "other";
+  if (title !== rawTitle) {
+    log("warn", `${who}: trimmed title from ${rawTitle.length} to ${TITLE_MAX} chars: ${title}`);
+  }
+  if (rationale !== rawRationale) {
+    log("warn", `${who}: trimmed rationale from ${rawRationale.length} to ${RATIONALE_MAX} chars for: ${title}`);
+  }
+  if (category !== rawCategory) {
+    log("warn", `${who}: trimmed category "${rawCategory}" to "${category}"`);
+  }
+  return { title, rationale, category };
+}
+
 export function naiveTriage(raws: RawFinding[], reader: SourceReader): Finding[] {
   // Project-scan triage path: every project-side runner (Semgrep, Gitleaks)
   // populates file + line, so the ?? "" / ?? 0 fallbacks here are belt-and-
@@ -392,16 +417,17 @@ function assembleFromClaude(
     const lineContext = normalizedLineContext(reader, file, line);
     const id = deriveId(canonical.rule_id, file, lineContext);
 
+    const { title, rationale, category } = clampClaudeText(t, log, "claude");
     const finding: Finding = {
       id,
       severity: t.severity,
-      category: t.category,
-      title: t.title.replace(/\s+/g, " ").trim(),
+      category,
+      title,
       file,
       line,
       source: canonical.source,
       rule_id: canonical.rule_id,
-      rationale: t.rationale.trim(),
+      rationale,
     };
     if (canonical.line_end !== undefined) finding.line_end = canonical.line_end;
     if (canonical.links && canonical.links.length > 0) finding.links = canonical.links;
